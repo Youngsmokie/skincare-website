@@ -3125,7 +3125,7 @@
     }
 
     function resetAllData() {
-      uiConfirm('Reset all store data', 'This resets products, orders, subscribers, media, campaigns, coupons and chat back to defaults. This cannot be undone.', function() {
+      uiConfirm('Reset all store data', 'This resets products, orders, subscribers, media, campaigns, coupons and chat back to defaults. It affects the server copy of the store, not just this browser, and cannot be undone.', function() {
         const seed = {
           products: defaultProducts,
           orders: [],
@@ -3139,9 +3139,29 @@
           notifyRequests: [],
           currencySettings: { baseCurrency: 'GHS', rates: { ...ADMIN_DEFAULT_RATES }, updatedAt: new Date().toISOString() }
         };
-        localStorage.setItem(DB_KEY, JSON.stringify(seed));
-        refreshAll();
-        showToast('All store data reset to defaults');
+        // The reset runs on the SERVER, so the database is the thing that
+        // actually gets reset. Doing it only in this browser used to leave
+        // a pending tombstone storm that quietly trimmed the server down to
+        // this seed on the next save.
+        fetch('/api/state/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ db: seed })
+        }).then(r => r.json().then(d => ({ ok: r.ok, data: d })))
+          .then(({ ok, data }) => {
+            if (!ok) {
+              showToast(data && data.error ? data.error : 'Reset failed', 'error');
+              return;
+            }
+            // The server is now the source of truth — drop this browser's
+            // copy and pick the new state up from the server.
+            try { localStorage.removeItem(DB_KEY); } catch (e) {}
+            try { localStorage.removeItem('viviskincare_deletions'); } catch (e) {}
+            getDB();
+            refreshAll();
+            showToast('All store data reset to defaults', 'success');
+          })
+          .catch(e => showToast('Reset failed: ' + e.message, 'error'));
       }, { okText: 'Reset Everything', danger: true });
     }
 
@@ -3872,15 +3892,35 @@
       if (!file) return;
       const reader = new FileReader();
       reader.onload = function(e) {
+        let parsed;
         try {
-          const data = JSON.parse(e.target.result);
-          if (!data.products || !Array.isArray(data.products)) throw new Error('Invalid backup file');
-          localStorage.setItem(DB_KEY, JSON.stringify(data));
-          refreshAll();
-          showToast('Store data imported successfully!', 'success');
+          parsed = JSON.parse(e.target.result);
+          if (!parsed.products || !Array.isArray(parsed.products)) throw new Error('Invalid backup file');
         } catch (err) {
           showToast('Could not import file: ' + err.message, 'error');
+          return;
         }
+        // The import runs on the SERVER, so the database is restored rather
+        // than just this browser's copy. Importing only into localStorage
+        // used to trim the server down to the contents of the backup file
+        // on the next save.
+        fetch('/api/state/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ db: parsed })
+        }).then(r => r.json().then(d => ({ ok: r.ok, data: d })))
+          .then(({ ok, data }) => {
+            if (!ok) {
+              showToast(data && data.error ? data.error : 'Import failed', 'error');
+              return;
+            }
+            try { localStorage.removeItem(DB_KEY); } catch (e) {}
+            try { localStorage.removeItem('viviskincare_deletions'); } catch (e) {}
+            getDB();
+            refreshAll();
+            showToast('Store data imported successfully!', 'success');
+          })
+          .catch(err => showToast('Import failed: ' + err.message, 'error'));
       };
       reader.readAsText(file);
       event.target.value = '';

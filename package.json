@@ -9,7 +9,9 @@
     "dev": "node --watch app.js",
     "seed:supabase": "node seed-supabase.js",
     "set:supabase-key": "node set-supabase-key.js",
-    "set:admin-pin": "node set-admin-pin.js"
+    "set:supabase-pooler": "node set-supabase-pooler.js",
+    "set:admin-pin": "node set-admin-pin.js",
+    "verify:supabase": "node verify-supabase.js"
   },
   "license": "UNLICENSED",
   "private": true,

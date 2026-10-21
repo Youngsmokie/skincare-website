@@ -26,9 +26,11 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { validPinFormat, hashPin } = require('./admin-auth-lib');
+const { loadConfig, connectionProfiles } = require('./supabase-config');
+const { createPostgresTransport } = require('./supabase-postgres');
+const { createRestTransport } = require('./supabase-rest');
 
 const SITE_DIR = __dirname;
-const SUPABASE_CONFIG_FILE = path.join(SITE_DIR, 'supabase-config.json');
 const DATA_DIR = path.join(SITE_DIR, 'data');
 const ADMIN_LOCAL_FILE = path.join(DATA_DIR, 'admin.json');
 
@@ -52,77 +54,34 @@ function askVisible(question) {
   });
 }
 
-// Same supabase-config.json / DATABASE_URL loading as app.js (server-only files).
-function loadSupabaseDbConfig() {
-  let base = null;
-  try {
-    if (fs.existsSync(SUPABASE_CONFIG_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(SUPABASE_CONFIG_FILE, 'utf8'));
-      if (parsed.db && parsed.db.host) base = parsed.db;
-    }
-  } catch (e) {
-    console.error('Could not read supabase-config.json:', e.message);
-  }
-  if (process.env.DATABASE_URL) {
-    try {
-      const u = new URL(process.env.DATABASE_URL);
-      base = {
-        host: u.hostname,
-        port: u.port ? Number(u.port) : 5432,
-        database: (u.pathname || '/postgres').replace(/^\//, ''),
-        user: decodeURIComponent(u.username || 'postgres'),
-        password: decodeURIComponent(u.password || ''),
-        ssl: true
-      };
-    } catch (e) {
-      console.error('Could not parse DATABASE_URL:', e.message);
-    }
-  }
-  return base;
-}
-
-function isPlaceholderSecret(v) {
-  const s = String(v == null ? '' : v).trim();
-  return !s || /^\[.*\]$/.test(s) || /^your[-_ ].*/i.test(s);
-}
-
+// Push the PIN hash to Supabase using the same shared config and the same
+// transports the server uses (direct host, pooler, or REST) — so a
+// pooler-only setup works here too.
 async function pushToSupabase(pinHash) {
-  const db = loadSupabaseDbConfig();
-  if (!db || !db.host || !db.user || isPlaceholderSecret(db.password)) {
-    return { pushed: false, reason: 'Supabase db password not set (supabase-config.json still has the [YOUR_PASSWORD] placeholder, or the file / DATABASE_URL is missing)' };
+  const cfg = loadConfig();
+  const candidates = [];
+  connectionProfiles(cfg).forEach((p) => { const t = createPostgresTransport(p); if (t) candidates.push(t); });
+  const rest = createRestTransport(cfg);
+  if (rest.configured) candidates.push(rest);
+
+  if (!candidates.length) {
+    return { pushed: false, reason: 'No Supabase credentials configured — add the database password (node set-supabase-pooler.js) or a service-role key (node set-supabase-key.js)' };
   }
-  let Pool;
-  try {
-    ({ Pool } = require('pg'));
-  } catch (e) {
-    return { pushed: false, reason: 'pg module not installed — run npm install first' };
-  }
-  const pool = new Pool({
-    host: db.host,
-    port: Number(db.port) || 5432,
-    database: db.database || 'postgres',
-    user: db.user,
-    password: db.password,
-    ssl: db.ssl === false ? false : { rejectUnauthorized: false },
-    max: 2,
-    connectionTimeoutMillis: 10000
-  });
-  try {
-    await pool.query(
-      `INSERT INTO public.admin_auth (id, pin_hash, updated_at) VALUES (1, $1, now())
-       ON CONFLICT (id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, updated_at = now()`,
-      [pinHash]
-    );
-    return { pushed: true };
-  } catch (e) {
-    let reason = e.message;
-    if (/relation .*admin_auth.* does not exist/i.test(e.message)) {
-      reason = 'Table public.admin_auth does not exist — run supabase-admin-pin.sql in the Supabase SQL Editor first';
+
+  let lastReason = '';
+  for (const t of candidates) {
+    try {
+      await t.probe();
+      await t.saveAdminPinHash(pinHash);
+      return { pushed: true, transport: t.name };
+    } catch (e) {
+      lastReason = String(e.message || e).split('\n')[0];
+      if (/relation .*admin_auth.* does not exist/i.test(lastReason)) {
+        return { pushed: false, reason: 'Table public.admin_auth does not exist — run supabase-admin-pin.sql in the Supabase SQL Editor first' };
+      }
     }
-    return { pushed: false, reason };
-  } finally {
-    try { await pool.end(); } catch (e) { /* ignore */ }
   }
+  return { pushed: false, reason: lastReason || 'Supabase could not be reached' };
 }
 
 async function main() {
@@ -162,19 +121,22 @@ async function main() {
   const hash = hashPin(pin); // scrypt with random salt — plain PIN is never stored
   pin = '';
 
-  // 1) Always store the server-only local copy (data/ is gitignored).
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(ADMIN_LOCAL_FILE, JSON.stringify({ pinHash: hash, updatedAt: new Date().toISOString(), source: 'set-admin-pin.js' }, null, 2), { encoding: 'utf8', mode: 0o600 });
-  console.log('✔ Stored salted PIN hash in data/admin.json (server-only, gitignored).');
-
-  // 2) Push to Supabase when reachable.
+  // 1) Push to Supabase FIRST. If that write fails, the local copy stays
+  //    newer than the row, and the server notices on the next sign-in and
+  //    pushes it up — the reverse order left the OLD PIN in force with no
+  //    sign that anything had gone wrong.
   const result = await pushToSupabase(hash);
   if (result.pushed) {
-    console.log('✔ Stored salted PIN hash in Supabase table public.admin_auth.');
+    console.log('✔ Stored salted PIN hash in Supabase table public.admin_auth (via ' + result.transport + ').');
   } else {
     console.log('• Supabase not updated: ' + result.reason);
     console.log('  The server will auto-sync the local hash up once Supabase is reachable.');
   }
+
+  // 2) Always store the server-only local copy (data/ is gitignored).
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(ADMIN_LOCAL_FILE, JSON.stringify({ pinHash: hash, updatedAt: new Date().toISOString(), source: 'set-admin-pin.js' }, null, 2), { encoding: 'utf8', mode: 0o600 });
+  console.log('✔ Stored salted PIN hash in data/admin.json (server-only, gitignored).');
 
   console.log('\nNext steps:');
   console.log('  1. Restart the server if it is running:  npm start');

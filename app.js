@@ -28,7 +28,12 @@ const {
 } = require('./admin-auth-lib');
 const { createRestTransport } = require('./supabase-rest');
 const { createPostgresTransport } = require('./supabase-postgres');
-const { loadConfig, connectionProfiles } = require('./supabase-config');
+const { loadConfig: loadSupabaseConfig, connectionProfiles } = require('./supabase-config');
+const {
+  emptyDB, hydrateDB, sharedKeys, keyOf, MERGE_BY, mergeCollections,
+  applyDeletions, enforceTombstones, mergeInto, unionStores,
+  recordCounts, describeCounts
+} = require('./store-merge');
 const emailer = require('./email');
 // Ignore bogus PORT values like "0" or "abc" (a stray env PORT=0 would otherwise
 // bind a random port and log unusable URLs) — fall back to 8080.
@@ -45,41 +50,8 @@ app.set('trust proxy', 1); // correct req.ip / secure-cookie detection behind a 
 app.use(express.json({ limit: '40mb' }));
 
 // ── Persistent store ────────────────────────────────────────────────────
-function emptyDB() {
-  return {
-    version: 1,
-    products: [],
-    orders: [],
-    subscribers: [],
-    reviews: [],
-    content: {},
-    media: [],
-    campaigns: [],
-    messages: [],
-    coupons: [],
-    notifyRequests: [],
-    projects: [],
-    blogPosts: [],
-    abandonedCarts: [],
-    paymentSettings: {},
-    currencySettings: {},
-    loyalty: { settings: {}, members: {} },
-    deletions: {},
-    nextOrderNumber: 1,
-    settings: {},
-    // Server-only: records which order/subscriber e-mails have already been
-    // sent. Deliberately not in sharedKeys() — no browser sees it and no
-    // client push can overwrite it.
-    notified: {},
-    updatedAt: new Date().toISOString()
-  };
-}
-
-// Fill in any collections missing from a persisted doc (older/newer shapes).
-function hydrateDB(db) {
-  const base = emptyDB();
-  return Object.assign(base, db && typeof db === 'object' ? db : {});
-}
+// The shape of a store document and the rules for combining two of them
+// live in store-merge.js, shared with the manual scripts.
 
 function readFileDB() {
   try {
@@ -93,23 +65,34 @@ function readFileDB() {
   return null;
 }
 
+// Write the local cache. Atomic: the document goes to a temp file and is
+// then renamed over the target, so a crash mid-write can never leave a
+// truncated cache behind. (The cache is now only a fallback — Supabase
+// holds the real store — but a corrupt cache would still be read back on
+// the next boot.)
 function writeFileDB(db) {
+  const tmp = DB_FILE + '.tmp';
   try {
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmp, DB_FILE);
     return true;
   } catch (e) {
     console.error('Could not write data/db.json:', e.message);
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
     return false;
   }
 }
+
+// A one-line summary of what a store document holds — used in the boot
+// log and the health endpoint (see store-merge.js).
 
 // ── Supabase configuration ──────────────────────────────────────────────
 // Credentials live in supabase-config.json (gitignored, never served over
 // HTTP) or in environment variables. The loader is shared with the
 // manual scripts so a host added to one place is seen by all of them —
 // see supabase-config.js.
-const SUPABASE_CONFIG = loadConfig();
+const SUPABASE_CONFIG = loadSupabaseConfig();
 
 const supabaseAuth = (
   SUPABASE_CONFIG.projectUrl &&
@@ -204,28 +187,82 @@ async function probeSupabase() {
   return false;
 }
 
+// Persist the store to Supabase.
+//
+// The write is a READ-MODIFY-WRITE union, not a blind full-document
+// upsert: the row is re-read and unioned with the incoming store before
+// it is written. That is what makes "Supabase is the database" safe — the
+// row is always a superset of everything ever pushed, so a save can never
+// shrink what is already stored there. A record disappears only through an
+// explicit tombstone (a deliberate delete in the admin panel).
+//
+// The union is done here rather than inside each transport so it applies
+// identically to the Postgres, pooler and REST routes.
 function persistSupabase(db) {
   if (!store.transport) return Promise.reject(new Error('no active Supabase transport'));
-  return store.transport.saveState(db);
+  return (async () => {
+    let outgoing = db;
+    try {
+      const remote = await store.transport.loadState();
+      if (remote && remote.db) outgoing = unionStores(remote.db, db);
+    } catch (e) {
+      // The pre-read failed but the write may still work — proceed with
+      // what we have rather than losing the save.
+      console.error('Could not read the Supabase store before saving:', e.message);
+    }
+    await store.transport.saveState(outgoing);
+    return outgoing;
+  })();
 }
 
-// Save the store: mirror it to data/db.json and upsert the whole document
-// into Supabase Postgres. Writes are queued in order so two quick saves can
-// never reorder (orders, subscribers, etc.).
-// Returns { local, supabase } so callers can distinguish "persisted on the
-// server disk" from "persisted to Supabase" — never silently claim success.
+// Adopt a merged document into the live store without replacing the
+// object identity (other code holds a reference to STORE).
+function adoptStore(merged) {
+  if (!merged || merged === STORE) return;
+  sharedKeys().forEach(k => {
+    if (merged[k] !== undefined) STORE[k] = merged[k];
+  });
+  if (merged.deletions) STORE.deletions = merged.deletions;
+  if (merged.notified) STORE.notified = merged.notified;
+}
+
+// Save the store.
+//
+// Supabase is the database; data/db.json is a local cache that keeps the
+// site usable while Supabase is unreachable. The Supabase write happens
+// FIRST and the cache is refreshed afterwards, so the cache never becomes
+// the authoritative copy.
+//
+// Writes are queued in order so two quick saves can never reorder
+// (orders, subscribers, etc.). Returns { local, supabase } so callers can
+// distinguish "written to the local cache" from "written to Supabase" —
+// never silently claim success.
 function saveDB(db) {
   db.updatedAt = new Date().toISOString();
-  const local = writeFileDB(db);
-  if (!supabaseConfigured()) return Promise.resolve({ local, supabase: 'not-configured' });
+  if (!supabaseConfigured()) {
+    const local = writeFileDB(db);
+    return Promise.resolve({ local, supabase: 'not-configured' });
+  }
   store.queue = store.queue.then(async () => {
-    if (!(await probeSupabase())) return { local, supabase: 'down' };
-    await persistSupabase(db);
+    if (!(await probeSupabase())) {
+      // Supabase is unreachable — keep serving from the cache and retry
+      // on the next save. Nothing is lost: the next boot unions the cache
+      // back into Supabase.
+      store.degraded = true;
+      const local = writeFileDB(db);
+      return { local, supabase: 'down' };
+    }
+    const merged = await persistSupabase(db);
+    if (merged) adoptStore(merged);
     store.healthy = true;
+    store.degraded = false;
+    const local = writeFileDB(STORE);
     return { local, supabase: 'up' };
   }).catch((err) => {
     store.healthy = false;
+    store.degraded = true;
     console.error('Could not save to Supabase:', err.message);
+    const local = writeFileDB(db);
     return { local, supabase: 'down' };
   });
   return store.queue;
@@ -233,55 +270,68 @@ function saveDB(db) {
 
 let STORE = null;
 
-// Load the store at boot: Supabase first, local file as fallback. On the
-// first run against Supabase any existing data/db.json contents migrate up.
+// Load the store at boot.
+//
+// Supabase is the database and data/db.json is a local cache. They are
+// UNIONED rather than one replacing the other, so neither side can lose
+// records: a product edited in the browser while Supabase was down is
+// still there after the restart, and a product added in the admin panel
+// is still there even if the local cache is stale.
+//
+// The old code picked a winner by timestamp. That was not safe: a missing
+// or corrupt data/db.json hydrated to an EMPTY store stamped with the
+// current time, which looked newer than everything and was pushed over
+// the Supabase row — wiping it. An absent cache now means "no local
+// copy", never "an empty store that beats the database".
 async function initStore() {
+  const localDoc = readFileDB();   // null when absent or unreadable
+  let remoteDoc = null;
+
   if (supabaseConfigured() && await probeSupabase()) {
     try {
       const remote = await store.transport.loadState();
-      if (remote && remote.db) {
-        const r = hydrateDB(remote.db);
-        const local = hydrateDB(readFileDB());
-        // Read the timestamp from the raw document — hydrateDB() always
-        // stamps a fresh updatedAt, so the hydrated copy cannot be used
-        // to decide which side is newer.
-        const tRemote = new Date((remote.db && remote.db.updatedAt) || remote.updatedAt || 0).getTime() || 0;
-        const tLocal = new Date(local.updatedAt || 0).getTime() || 0;
-        if (tLocal > tRemote) {
-          // Local data/db.json is fresher than the Supabase row (e.g. offline
-          // edits made while Supabase was down). Keep it and push it up so the
-          // deployed store converges instead of being clobbered by stale data.
-          STORE = local;
-          store.queue = store.queue.then(() => persistSupabase(STORE)).catch((err) => {
-            store.healthy = false;
-            console.error('Could not sync newer local store to Supabase:', err.message);
-          });
-          console.log('  Store:    local data/db.json is newer (' + local.updatedAt + ') — pushed up to Supabase');
-        } else {
-          STORE = r;
-          writeFileDB(STORE);
-        }
-        return;
-      }
+      if (remote && remote.db) remoteDoc = remote.db;
     } catch (e) {
       store.healthy = false;
-      console.error('Could not initialise Supabase store:', e.message);
+      console.error('Could not initialise the Supabase store:', e.message);
     }
   }
 
-  STORE = hydrateDB(readFileDB());
-  writeFileDB(STORE);
+  if (!remoteDoc && !localDoc) {
+    STORE = hydrateDB(null);
+    writeFileDB(STORE);
+    console.log('  Store:    empty — no Supabase row and no local cache yet');
+    return;
+  }
 
-  if (supabaseConfigured()) {
-    if (store.healthy) {
-      // Supabase is up but has no state row yet — seed it from local data.
-      store.queue = store.queue.then(() => persistSupabase(STORE)).catch((err) => {
-        store.healthy = false;
-        console.error('Could not seed Supabase with existing data:', err.message);
-      });
-    } else {
-      console.log('  Supabase:  unreachable at boot — using data/db.json (will retry on save)');
-    }
+  if (remoteDoc && localDoc) {
+    STORE = unionStores(remoteDoc, localDoc);
+    console.log('  Store:    Supabase + local cache merged (' + describeCounts(STORE) + ')');
+  } else if (remoteDoc) {
+    STORE = hydrateDB(remoteDoc);
+    console.log('  Store:    loaded from Supabase (' + describeCounts(STORE) + ') — local cache rebuilt');
+  } else {
+    STORE = hydrateDB(localDoc);
+    store.degraded = true;
+    console.log('  Store:    Supabase unavailable — serving from the local cache (' + describeCounts(STORE) + ')');
+  }
+
+  // Tombstones must be applied to whatever was loaded, otherwise a record
+  // deleted elsewhere is still in the store until the first merge.
+  enforceTombstones(STORE);
+
+  // Refresh the cache, then push the merged store up so Supabase always
+  // holds the union of everything known.
+  writeFileDB(STORE);
+  if (supabaseConfigured() && store.healthy) {
+    store.queue = store.queue.then(() => persistSupabase(STORE)).then((merged) => {
+      if (merged) adoptStore(merged);
+      return merged;
+    }).catch((err) => {
+      store.healthy = false;
+      store.degraded = true;
+      console.error('Could not sync the store to Supabase:', err.message);
+    });
   }
 }
 
@@ -402,12 +452,24 @@ async function loadAdminRecord() {
   if (supabaseConfigured() && await probeSupabase()) {
     try {
       const rec = await store.transport.loadAdminRecord();
+      const local = readLocalAdminRecord();
       if (rec) {
+        // If the local copy is NEWER than the Supabase row, the last push
+        // failed. Prefer it and push it up again — otherwise a PIN that was
+        // changed while Supabase was down would silently keep the old one
+        // in force.
+        if (local && local.updatedAt && rec.updatedAt) {
+          const tLocal = new Date(local.updatedAt).getTime() || 0;
+          const tRemote = new Date(rec.updatedAt).getTime() || 0;
+          if (tLocal > tRemote) {
+            await store.transport.saveAdminPinHash(local.pinHash);
+            return { pinHash: local.pinHash, source: 'supabase' };
+          }
+        }
         writeLocalAdminRecord({ pinHash: rec.pinHash, updatedAt: rec.updatedAt, source: 'supabase' });
         return { pinHash: rec.pinHash, source: 'supabase' };
       }
       // Table reachable but empty — push a locally-set PIN up so both copies converge.
-      const local = readLocalAdminRecord();
       if (local) {
         await store.transport.saveAdminPinHash(local.pinHash);
         return { pinHash: local.pinHash, source: 'supabase' };
@@ -422,7 +484,6 @@ async function loadAdminRecord() {
 }
 
 async function saveAdminPinHash(pinHash) {
-  writeLocalAdminRecord({ pinHash, updatedAt: new Date().toISOString() });
   let pushed = false;
   if (supabaseConfigured() && await probeSupabase()) {
     try {
@@ -434,6 +495,10 @@ async function saveAdminPinHash(pinHash) {
         + ' (run supabase-admin-pin.sql first if the table is missing):', e.message);
     }
   }
+  // The local copy is written LAST, on purpose. If the Supabase write
+  // failed, the local copy is the newer one, and loadAdminRecord() will
+  // notice that and push it up on the next sign-in.
+  writeLocalAdminRecord({ pinHash, updatedAt: new Date().toISOString(), source: 'server' });
   return { local: true, supabase: pushed };
 }
 
@@ -498,198 +563,10 @@ function generateTrackingNumber() {
   return num;
 }
 
-// Remove per-browser keys so the shared store never mixes carts etc.
-function sharedKeys() {
-  // Every key the Admin Panel edits AND the storefront reads/writes.
-  // ('deletions' is server-held tombstone state — intentionally not shared.)
-  return ['version', 'products', 'orders', 'subscribers', 'reviews', 'content', 'media', 'campaigns', 'messages', 'coupons', 'notifyRequests', 'projects', 'blogPosts', 'abandonedCarts', 'paymentSettings', 'currencySettings', 'loyalty', 'nextOrderNumber', 'settings'];
-}
-
-function sharedView(db) {
-  const out = {};
-  sharedKeys().forEach(k => { if (db[k] !== undefined) out[k] = db[k]; });
-  return out;
-}
-
-// Merge two collections by a stable key helper.
-function keyOf(item, keys) {
-  // Composite key: join every configured field that is present. (The old
-  // "first non-empty field" behaviour collapsed all reviews sharing a
-  // productId into a single server-side record.)
-  const list = Array.isArray(keys) ? keys : [keys];
-  const parts = [];
-  for (let i = 0; i < list.length; i++) {
-    if (item && item[list[i]] !== undefined && item[list[i]] !== null && item[list[i]] !== '') parts.push(String(item[list[i]]));
-  }
-  return parts.length ? parts.join('|') : null;
-}
-
-const MERGE_BY = {
-  products: 'id',
-  orders: 'id',
-  coupons: 'id',
-  projects: 'id',
-  media: 'id',
-  campaigns: 'id',
-  messages: 'id',
-  notifyRequests: ['id', 'email'],
-  subscribers: 'email',
-  reviews: ['productId', 'name', 'text'],
-  blogPosts: 'id',
-  abandonedCarts: 'key',
-};
-
-function mergeCollections(incoming, current, config) {
-  const keys = Array.isArray(config) ? config : [config];
-  const map = new Map();
-  (current || []).forEach(item => {
-    const k = keyOf(item, keys);
-    if (k) map.set(k, item);
-  });
-  (incoming || []).forEach(item => {
-    const k = keyOf(item, keys);
-    if (k) map.set(k, item);
-    else map.set('__ptr:' + (current || []).length + ':' + incoming.indexOf(item), item);
-  });
-  return Array.from(map.values());
-}
-
-// ── Deletions (tombstones) ───────────────────────────────────────────────
-// The merge below is a UNION by design (so stale browsers never clobber
-// each other), which means a plain array diff can never remove anything.
-// Clients therefore declare deletions explicitly; the server records a
-// durable tombstone and enforces it AFTER every merge, so a stale client
-// re-pushing an old snapshot can never resurrect a deleted record.
-const DELETION_TOMBSTONE_TTL_MS = 365 * 24 * 60 * 60 * 1000;
-
-function applyDeletions(target, deletions) {
-  if (!deletions || typeof deletions !== 'object') return;
-  target.deletions = target.deletions || {};
-  Object.keys(deletions).forEach((coll) => {
-    const ids = deletions[coll];
-    if (!Array.isArray(ids)) return;
-    ids.slice(0, 5000).forEach((id) => {
-      if (id === undefined || id === null || id === '') return;
-      target.deletions[coll + ':' + String(id)] = new Date().toISOString();
-    });
-  });
-  enforceTombstones(target);
-}
-
-function enforceTombstones(target) {
-  const del = target.deletions || {};
-  Object.keys(del).forEach((compound) => {
-    const i = compound.indexOf(':');
-    if (i < 0) return;
-    const coll = compound.slice(0, i);
-    const key = compound.slice(i + 1);
-    if (coll === 'loyaltyMembers') {
-      if (target.loyalty && target.loyalty.members) delete target.loyalty.members[key];
-      return;
-    }
-    if (Array.isArray(target[coll])) {
-      const spec = MERGE_BY[coll] || 'id';
-      target[coll] = target[coll].filter((it) => keyOf(it, spec) !== key);
-    }
-  });
-  // Prune tombstones older than a year so the doc cannot grow forever.
-  const cutoff = Date.now() - DELETION_TOMBSTONE_TTL_MS;
-  Object.keys(del).forEach((k) => {
-    const t = new Date(del[k]).getTime();
-    if (!t || t < cutoff) delete del[k];
-  });
-}
-
-const SYNC_COLLECTION_KEYS = ['products', 'orders', 'coupons', 'projects', 'media', 'campaigns', 'messages', 'notifyRequests', 'subscribers', 'reviews', 'blogPosts', 'abandonedCarts'];
-const SYNC_OBJECT_KEYS = ['content', 'settings', 'paymentSettings', 'currencySettings'];
-
-// The merge core. `target` is the store being merged into — the live
-// STORE for a client push, or a scratch document when two existing stores
-// are unioned at boot. Splitting it out is what lets boot merge the
-// Supabase row and the local cache instead of choosing one of them.
-function mergeInto(target, incoming, explicitDeletions) {
-  if (!target || !incoming) return;
-  // 1) Explicit deletions first (recorded as durable tombstones). Clients
-  //    send them at the body top level; older payloads may nest them.
-  const del = explicitDeletions || incoming.deletions;
-  if (del) applyDeletions(target, del);
-
-  // 2) Union-merge the shared collections/objects.
-  sharedKeys().forEach(k => {
-    if (incoming[k] === undefined) return;
-    if (SYNC_COLLECTION_KEYS.indexOf(k) !== -1) {
-      target[k] = mergeCollections(incoming[k], target[k], MERGE_BY[k]);
-    } else if (SYNC_OBJECT_KEYS.indexOf(k) !== -1) {
-      target[k] = Object.assign({}, target[k] || {}, incoming[k] || {});
-    } else if (k === 'loyalty') {
-      // Deep-ish merge: settings shallow, members union by member key so a
-      // client's stale copy cannot wipe other members' points.
-      const inc = incoming.loyalty && typeof incoming.loyalty === 'object' ? incoming.loyalty : {};
-      target.loyalty = target.loyalty && typeof target.loyalty === 'object' ? target.loyalty : { settings: {}, members: {} };
-      target.loyalty.settings = Object.assign({}, target.loyalty.settings || {}, inc.settings || {});
-      target.loyalty.members = Object.assign({}, target.loyalty.members || {}, inc.members || {});
-    } else if (k === 'nextOrderNumber') {
-      target[k] = Math.max(Number(target[k]) || 1, Number(incoming[k]) || 1);
-    } else if (k === 'version') {
-      target[k] = Math.max(Number(target[k]) || 1, Number(incoming[k]) || 1);
-    }
-  });
-
-  // 3) Re-apply tombstones AFTER the merge — this is what makes deletions
-  //    permanent no matter what any stale client pushes.
-  enforceTombstones(target);
-}
-
+// Merge a client's push into the live store. The merge rules live in
+// store-merge.js — this is just the wrapper that points them at STORE.
 function mergeState(incoming, explicitDeletions) {
   mergeInto(STORE, incoming, explicitDeletions);
-}
-
-// The timestamp of a store document. hydrateDB() always stamps a fresh
-// updatedAt, so the RAW document must be used to decide which side of a
-// union is newer.
-function docUpdatedAt(doc) {
-  if (!doc || typeof doc !== 'object') return 0;
-  return new Date(doc.updatedAt || 0).getTime() || 0;
-}
-
-// Union of two store documents. Records present on only one side survive;
-// records present on both are taken from whichever document is newer.
-// Tombstones from both sides are unioned and applied last, so a record
-// deleted on either side stays deleted.
-//
-// This is the guarantee that the Supabase row can never shrink: merging
-// is additive, and only an explicit tombstone removes a record.
-function unionStores(a, b) {
-  const first = a && typeof a === 'object' ? a : null;
-  const second = b && typeof b === 'object' ? b : null;
-  if (!first) return second ? hydrateDB(second) : hydrateDB(null);
-  if (!second) return hydrateDB(first);
-
-  // The newer document wins per record.
-  const aNewer = docUpdatedAt(first) >= docUpdatedAt(second);
-  const winner = aNewer ? first : second;
-  const loser = aNewer ? second : first;
-
-  const result = hydrateDB(null);
-  // Start from the winner so every field it defines is kept verbatim,
-  // then union the loser on top — the loser's records that the winner
-  // lacks are added, and the winner's records win where both have one.
-  mergeInto(result, loser);
-  mergeInto(result, winner);
-
-  // Tombstones from both sides.
-  const del = {};
-  [first, second].forEach((doc) => {
-    if (doc && doc.deletions && typeof doc.deletions === 'object') {
-      Object.keys(doc.deletions).forEach((coll) => {
-        const ids = Array.isArray(doc.deletions[coll]) ? doc.deletions[coll] : [];
-        del[coll] = (del[coll] || []).concat(ids);
-      });
-    }
-  });
-  if (Object.keys(del).length) applyDeletions(result, del);
-  enforceTombstones(result);
-  return result;
 }
 
 // One-time migration: product images used positional slots ("product_3" =
@@ -811,13 +688,105 @@ function suppressWelcomeBacklog() {
   }
 }
 
+// ── Mass-deletion guard ─────────────────────────────────────────────────
+// The admin panel's "Reset all data" and "Import backup" replace the whole
+// local store. Before, that translated into a deferred tombstone storm
+// which silently trimmed the server down to whatever the seed happened to
+// contain — a genuinely destructive outcome reached by clicking a button
+// that only looked like a local edit.
+//
+// Deletions now only ever arrive from a deliberate, authenticated,
+// server-side action. This guard stops an accidental mass deletion from
+// reaching the database: a push that would remove more than
+// MASS_DELETE_LIMIT records at once, or more than half of a large
+// collection, is refused.
+const MASS_DELETE_LIMIT = 20;
+const MASS_DELETE_COLLECTION_MIN = 10;
+
+function countDeletionImpact(deletions) {
+  const impact = { total: 0, worst: 0, coll: null, size: 0 };
+  if (!deletions || typeof deletions !== 'object') return impact;
+  const known = new Set(Object.keys(STORE.deletions || {}));
+  Object.keys(deletions).forEach((coll) => {
+    const ids = Array.isArray(deletions[coll]) ? deletions[coll] : [];
+    const size = Array.isArray(STORE[coll]) ? STORE[coll].length : 0;
+    let fresh = 0;
+    ids.slice(0, 5000).forEach((id) => {
+      if (id === undefined || id === null || id === '') return;
+      if (known.has(coll + ':' + String(id))) return; // already tombstoned
+      fresh++;
+    });
+    impact.total += fresh;
+    if (fresh > impact.worst) { impact.worst = fresh; impact.coll = coll; impact.size = size; }
+  });
+  return impact;
+}
+
+// Deliberate, authenticated replacement of the whole store. This is the
+// ONLY path that can actually remove records — every other write is a
+// union, so a stale browser can never shrink the store by accident.
+//
+// Everything the old store held is tombstoned first, so a browser that
+// still has the old data cannot push it back afterwards.
+async function replaceStore(doc) {
+  const old = STORE || {};
+  const next = hydrateDB(doc);
+  const del = {};
+  Object.keys(old).forEach((coll) => {
+    if (!Array.isArray(old[coll])) return;
+    const spec = MERGE_BY[coll] || 'id';
+    const ids = [];
+    old[coll].forEach((it) => {
+      const k = keyOf(it, spec);
+      if (k) ids.push(k);
+    });
+    if (ids.length) del[coll] = ids;
+  });
+  if (old.loyalty && old.loyalty.members) {
+    const ids = Object.keys(old.loyalty.members);
+    if (ids.length) del.loyaltyMembers = ids;
+  }
+  next.deletions = Object.assign({}, next.deletions || {}, del);
+  STORE = next;
+  enforceTombstones(STORE);
+
+  let supabase = 'not-configured';
+  if (supabaseConfigured() && await probeSupabase()) {
+    try {
+      // Straight through — deliberately NOT the union write.
+      await store.transport.saveState(STORE);
+      store.healthy = true;
+      store.degraded = false;
+      supabase = 'up';
+    } catch (e) {
+      store.healthy = false;
+      store.degraded = true;
+      supabase = 'down';
+      console.error('Could not write the replaced store to Supabase:', e.message);
+    }
+  }
+  const local = writeFileDB(STORE);
+  return { local, supabase };
+}
+
 // ── REST API ────────────────────────────────────────────────────────────
 
 // Health / info
 app.get('/api/health', (req, res) => {
   const transport = store.healthy && store.transport ? store.transport.name : null;
   const storeMode = !supabaseConfigured() ? 'express-json-file' : (transport || 'supabase-offline-file');
-  res.json({ ok: true, store: storeMode, transport, dbFile: DB_FILE, time: new Date().toISOString() });
+  res.json({
+    ok: true,
+    store: storeMode,
+    transport,
+    // Which backend is the real one right now. 'supabase' means the row in
+    // Supabase is authoritative; 'local-cache' means Supabase is
+    // unreachable and the site is running from the local file.
+    authoritative: transport ? 'supabase' : 'local-cache',
+    degraded: !!store.degraded,
+    records: recordCounts(STORE),
+    time: new Date().toISOString()
+  });
 });
 
 // Full store: read
@@ -837,7 +806,25 @@ app.put('/api/state', async (req, res) => {
     res.status(400).json({ error: 'Expected { db: {...} }' });
     return;
   }
-  mergeState(incoming, req.body && req.body.deletions);
+  const deletions = req.body && req.body.deletions;
+  const impact = countDeletionImpact(deletions);
+  if (impact.total > MASS_DELETE_LIMIT) {
+    res.status(409).json({
+      error: 'This change would delete ' + impact.total + ' records at once, which is refused. '
+        + 'Use the admin panel\'s explicit Reset or Import action if you really mean it.',
+      deletions: impact.total
+    });
+    return;
+  }
+  if (impact.worst >= MASS_DELETE_COLLECTION_MIN && impact.worst > impact.size / 2) {
+    res.status(409).json({
+      error: 'This change would delete ' + impact.worst + ' of ' + impact.size + ' ' + impact.coll
+        + ' records at once, which is refused. Use the admin panel\'s explicit Reset or Import action if you really mean it.',
+      deletions: impact.worst
+    });
+    return;
+  }
+  mergeState(incoming, deletions);
   dispatchEmails();
   const result = await saveDB(STORE);
   res.json({
@@ -845,6 +832,28 @@ app.put('/api/state', async (req, res) => {
     supabase: result.supabase,
     updatedAt: STORE.updatedAt
   });
+});
+
+// Reset the whole store. Admin only, and deliberately destructive: the
+// only route that can actually remove records.
+app.post('/api/state/reset', requireAdmin, async (req, res) => {
+  if (!sameOriginRequest(req)) { res.status(403).json({ error: 'Request blocked (origin mismatch).' }); return; }
+  const result = await replaceStore(null);
+  res.json({ reset: true, saved: result.local !== false, supabase: result.supabase });
+});
+
+// Restore the store from an exported file. Admin only, and deliberately
+// destructive in the same way as the reset — it replaces the store rather
+// than merging into it.
+app.post('/api/state/import', requireAdmin, async (req, res) => {
+  if (!sameOriginRequest(req)) { res.status(403).json({ error: 'Request blocked (origin mismatch).' }); return; }
+  const doc = req.body && (req.body.db || req.body);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    res.status(400).json({ error: 'Expected { db: {...} }' });
+    return;
+  }
+  const result = await replaceStore(doc);
+  res.json({ imported: true, saved: result.local !== false, supabase: result.supabase, records: recordCounts(STORE) });
 });
 
 // ── Orders ──
@@ -1545,16 +1554,17 @@ async function boot() {
     if (addresses.length) console.log('  Network:  http://' + addresses[0] + ':' + boundPort + '/index.html');
     if (supabaseConfigured()) {
       console.log('  Storage:  Supabase ' + (store.transport ? store.transport.name : 'unreachable') + ' (' + SUPABASE_CONFIG.projectUrl + ')'
-        + (store.healthy ? '' : ' — UNREACHABLE, using data/db.json fallback'));
-    } else if (SUPABASE_CONFIG.dbPasswordPlaceholder) {
-      console.log('  Storage:  data/db.json — Supabase Postgres NOT configured: supabase-config.json still has the');
-      console.log('            [YOUR_PASSWORD] placeholder in db.password. Paste the real password from');
-      console.log('            Supabase Dashboard → Project Settings → Database → Connection string.');
-      console.log('            Note: db.<ref>.supabase.co resolves to an IPv6-only address, so the direct');
-      console.log('            connection needs an IPv6-capable network. On IPv4-only networks add a');
-      console.log('            service-role key instead:  node set-supabase-key.js  (the app then uses the REST API).');
+        + (store.healthy ? ' — AUTHORITATIVE' : ' — UNREACHABLE, serving from the local cache'));
+    } else if (SUPABASE_CONFIG.poolerPasswordPlaceholder || SUPABASE_CONFIG.dbPasswordPlaceholder) {
+      console.log('  Storage:  local cache only — Supabase NOT configured. supabase-config.json still has the');
+      console.log('            [YOUR_PASSWORD] placeholder. The project database password comes from:');
+      console.log('            Supabase Dashboard → Project Settings → Database → Connection string →');
+      console.log('            the "Session pooler" tab. Paste it into the pooler block of');
+      console.log('            supabase-config.json (host aws-0-eu-central-1.pooler.supabase.com).');
+      console.log('            The direct db.<ref>.supabase.co host is IPv6-only, so the pooler is the');
+      console.log('            route that works from an IPv4-only network.');
     } else {
-      console.log('  Storage:  data/db.json (server-side persistence) — Supabase not configured');
+      console.log('  Storage:  local cache only (server-side persistence) — Supabase not configured');
     }
     if (storageConfigured()) {
       console.log('  Images:   Supabase Storage bucket "' + storageBucket() + '"');

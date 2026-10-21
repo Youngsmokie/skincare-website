@@ -41,6 +41,12 @@
     return hasArr('products') || hasArr('orders') || hasArr('subscribers') || hasArr('reviews') ||
       hasArr('media') || hasArr('campaigns') || hasArr('coupons') || hasArr('projects') ||
       hasArr('messages') || hasArr('notifyRequests') || hasArr('blogPosts') ||
+      // Abandoned carts and loyalty members were missing here, so a store
+      // holding only those looked "empty" — and the next browser to open
+      // the site seeded the server from its OWN localStorage instead of
+      // the other way round.
+      hasArr('abandonedCarts') ||
+      (db.loyalty && db.loyalty.members && Object.keys(db.loyalty.members).length > 0) ||
       (db.content && Object.keys(db.content).length > 0) ||
       (db.settings && Object.keys(db.settings).length > 0) ||
       (db.paymentSettings && Object.keys(db.paymentSettings).length > 0) ||

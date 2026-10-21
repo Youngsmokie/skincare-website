@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { createRestTransport } = require('./supabase-rest');
+const { unionStores } = require('./store-merge');
 
 const SITE_DIR = __dirname;
 const CONFIG_FILE = path.join(SITE_DIR, 'supabase-config.json');
@@ -128,10 +129,25 @@ async function main() {
     if (push === 'y' || push === 'yes') {
       try {
         const store = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-        store.updatedAt = store.updatedAt || new Date().toISOString();
-        await transport.saveState(store);
-        console.log('✔ Pushed data/db.json (' + ((store.products || []).length) + ' products, '
-          + ((store.orders || []).length) + ' orders, ' + ((store.subscribers || []).length) + ' subscribers) to Supabase.');
+        // A UNION, not a replace: whatever is already stored in Supabase
+        // stays there. Pushing the local file over the row used to roll
+        // the database back to whatever this machine happened to have.
+        let outgoing = store;
+        let remote = null;
+        try {
+          const state = await transport.loadState();
+          if (state && state.db) remote = state.db;
+        } catch (e) {
+          console.log('  (could not read the current row: ' + e.message + ')');
+        }
+        if (remote) {
+          outgoing = unionStores(remote, store);
+          console.log('  Merged with the row already in Supabase (union — nothing is dropped).');
+        }
+        outgoing.updatedAt = outgoing.updatedAt || new Date().toISOString();
+        await transport.saveState(outgoing);
+        console.log('✔ Pushed data/db.json (' + ((outgoing.products || []).length) + ' products, '
+          + ((outgoing.orders || []).length) + ' orders, ' + ((outgoing.subscribers || []).length) + ' subscribers) to Supabase.');
       } catch (e) {
         console.error('Push failed:', e.message);
         if (e.hint) console.error('  ' + e.hint);

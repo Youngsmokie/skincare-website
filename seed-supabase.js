@@ -1,123 +1,108 @@
+#!/usr/bin/env node
+'use strict';
 /**
- * VIVISKINCARE — one-time Supabase seed / push utility
+ * VIVISKINCARE — push the local store up to Supabase (non-destructive)
  *
- * Force-uploads the current local store (data/db.json) into the
- * viviskincare_state row in Supabase Postgres. Use this to push all
- * offline/humanized data up once Supabase is reachable again, without
- * waiting for the app's boot-time "newer wins" merge.
- *
- * Usage:
  *   npm run seed:supabase
  *
- * Config comes from the same places as the app: supabase-config.json
- * (db block) or a DATABASE_URL environment variable.
+ * Uploads the current local cache (data/db.json) into the
+ * viviskincare_state row in Supabase.
+ *
+ * It is a UNION, not a replace: whatever is already stored in Supabase
+ * stays there, and the local records are added on top. That matters —
+ * this command used to overwrite the row with the local file, so running
+ * it from a machine with a stale cache would silently roll the database
+ * back.
+ *
+ * If you really do want to replace the row, use the admin panel's
+ * Import action, which is explicit and authenticated.
+ *
+ * Config comes from the same shared loader the server uses
+ * (supabase-config.js): the direct host, the pooler, or the REST API.
  */
+
 const fs = require('fs');
 const path = require('path');
-const { Client } = require('pg');
+const { loadConfig, connectionProfiles } = require('./supabase-config');
+const { createPostgresTransport } = require('./supabase-postgres');
+const { createRestTransport } = require('./supabase-rest');
+const { unionStores, recordCounts } = require('./store-merge');
 
 const SITE_DIR = __dirname;
 const DB_FILE = path.join(SITE_DIR, 'data', 'db.json');
-const CONFIG_FILE = path.join(SITE_DIR, 'supabase-config.json');
-
-function loadConfig() {
-  const base = { db: null };
-  try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-      if (parsed.db && parsed.db.host) base.db = parsed.db;
-    }
-  } catch (e) {
-    console.error('Could not read supabase-config.json:', e.message);
-  }
-  if (process.env.DATABASE_URL) {
-    try {
-      const u = new URL(process.env.DATABASE_URL);
-      base.db = {
-        host: u.hostname,
-        port: u.port ? Number(u.port) : 5432,
-        database: (u.pathname || '/postgres').replace(/^\//, ''),
-        user: decodeURIComponent(u.username || 'postgres'),
-        password: decodeURIComponent(u.password || ''),
-        ssl: true
-      };
-    } catch (e) {
-      console.error('Could not parse DATABASE_URL:', e.message);
-    }
-  }
-  return base;
-}
-
-function isPlaceholderSecret(v) {
-  const s = String(v == null ? '' : v).trim();
-  return !s || /^\[.*\]$/.test(s) || /^your[-_ ].*/i.test(s);
-}
 
 (async () => {
-  const cfg = loadConfig().db;
-  if (!cfg || !cfg.host || !cfg.user || isPlaceholderSecret(cfg.password)) {
-    console.error('No usable Supabase db config found. Put the real database password in supabase-config.json (db.password) —'
-      + ' the [YOUR_PASSWORD] placeholder is not a credential — or set DATABASE_URL.');
-    process.exit(1);
-  }
+  const cfg = loadConfig();
+
   if (!fs.existsSync(DB_FILE)) {
     console.error('No data/db.json found to push. Run the server once so it creates one.');
     process.exit(1);
   }
-
-  let store;
+  let local;
   try {
-    store = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    local = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   } catch (e) {
     console.error('data/db.json is not valid JSON:', e.message);
     process.exit(1);
   }
 
-  const client = new Client({
-    host: cfg.host,
-    port: Number(cfg.port) || 5432,
-    database: cfg.database || 'postgres',
-    user: cfg.user,
-    password: cfg.password,
-    ssl: cfg.ssl === false ? false : { rejectUnauthorized: false },
-    connectionTimeoutMillis: 10000
-  });
+  // Find a transport that actually works.
+  const candidates = [];
+  connectionProfiles(cfg).forEach((p) => { const t = createPostgresTransport(p); if (t) candidates.push(t); });
+  const rest = createRestTransport(cfg);
+  if (rest.configured) candidates.push(rest);
 
-  client.on('error', () => {});
-  try {
-    await client.connect();
-    console.log('Connected to Supabase (' + cfg.host + ')');
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS public.viviskincare_state (
-         id         SMALLINT PRIMARY KEY,
-         db         JSONB NOT NULL,
-         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-       )`
-    );
-    store.updatedAt = store.updatedAt || new Date().toISOString();
-    await client.query(
-      `INSERT INTO public.viviskincare_state (id, db, updated_at)
-       VALUES (1, $1::jsonb, now())
-       ON CONFLICT (id) DO UPDATE SET db = EXCLUDED.db, updated_at = now()`,
-      [store]
-    );
-    const counts = {
-      products: (store.products || []).length,
-      orders: (store.orders || []).length,
-      subscribers: (store.subscribers || []).length,
-      reviews: (store.reviews || []).length,
-      coupons: (store.coupons || []).length,
-      projects: (store.projects || []).length,
-      media: (store.media || []).length
-    };
-    console.log('Pushed data/db.json (' + Object.values(counts).reduce((a, b) => a + b, 0) + ' records) to viviskincare_state.');
-    console.log('  ' + JSON.stringify(counts));
-    console.log('  updatedAt: ' + store.updatedAt);
-    await client.end();
-    process.exit(0);
-  } catch (e) {
-    console.error('Seed failed:', e.message);
-    try { await client.end(); } catch (_) {}
+  if (!candidates.length) {
+    console.error('No usable Supabase transport is configured.');
+    console.error('  Add the database password:  node set-supabase-pooler.js');
+    console.error('  or a service-role key:     node set-supabase-key.js');
     process.exit(1);
   }
-})();
+
+  let transport = null;
+  for (const t of candidates) {
+    try {
+      await t.probe();
+      console.log('Connected over ' + t.name + '.');
+      transport = t;
+      break;
+    } catch (e) {
+      console.error('  ' + t.name + ' failed: ' + String(e.message || e).split('\n')[0]);
+    }
+  }
+  if (!transport) {
+    console.error('No transport could reach Supabase — nothing was pushed.');
+    process.exit(1);
+  }
+
+  // Union with whatever is already there, so nothing is lost.
+  let outgoing = local;
+  try {
+    const state = await transport.loadState();
+    if (state && state.db) {
+      outgoing = unionStores(state.db, local);
+      console.log('Merged with the row already in Supabase (union — nothing is dropped).');
+    } else {
+      console.log('Supabase has no state row yet — the local store will be created there.');
+    }
+  } catch (e) {
+    console.error('  Could not read the current row (' + e.message + ') — pushing the local store as-is.');
+  }
+
+  outgoing.updatedAt = outgoing.updatedAt || new Date().toISOString();
+  try {
+    await transport.saveState(outgoing);
+  } catch (e) {
+    console.error('Push failed:', e.message);
+    process.exit(1);
+  }
+
+  const counts = recordCounts(outgoing);
+  console.log('Pushed data/db.json to viviskincare_state over ' + transport.name + '.');
+  console.log('  ' + JSON.stringify(counts));
+  console.log('  updatedAt: ' + outgoing.updatedAt);
+  process.exit(0);
+})().catch((e) => {
+  console.error('Seed failed:', e && e.message ? e.message : e);
+  process.exit(1);
+});

@@ -1,6 +1,9 @@
 {
   "projectUrl": "https://xxxxxxxxxxxx.supabase.co",
   "publishableKey": "sb_publishable_xxxxxxxxxxxxxxxxxxxxxxxx",
+
+  "//": "Optional. The direct database host. Note: Supabase publishes this host as an IPv6-only DNS record, so it cannot be reached from an IPv4-only network (getaddrinfo returns ENOTFOUND). Use the pooler below instead unless your network has IPv6.",
+
   "db": {
     "host": "db.xxxxxxxxxxxx.supabase.co",
     "port": 5432,
@@ -8,5 +11,24 @@
     "user": "postgres",
     "password": "your-database-password",
     "ssl": true
-  }
+  },
+
+  "//pooler": "Optional, and the route that works from an IPv4-only network. Session mode (port 5432), because the app runs DDL and uses a connection pool. The username MUST carry the project ref — Supavisor resolves the tenant from it. The password is the same project database password; leave it out and it falls back to db.password. Dashboard: Project Settings → Database → Connection string → the 'Session pooler' tab.",
+
+  "pooler": {
+    "host": "aws-0-eu-west-1.pooler.supabase.com",
+    "port": 5432,
+    "database": "postgres",
+    "user": "postgres.xxxxxxxxxxxx",
+    "password": "your-database-password",
+    "ssl": true
+  },
+
+  "//serviceKey": "Optional. A service-role key (sb_secret_...). Needed for Supabase Storage (real image uploads) and as a third storage transport. Server-side only — never put it in a file the browser can fetch.",
+
+  "serviceKey": "",
+
+  "//storageBucket": "Optional. The Supabase Storage bucket for product images. Defaults to 'vivimedia'.",
+
+  "storageBucket": ""
 }
