@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign In — VIVISKINCARE</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%237D9E78'/%3E%3Cpath d='M11 9l5 14 5-14' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#FAFAF8">
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <style>
+    *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+    :root{--ink:#1A1A1A;--ink-light:#4A4A4A;--ink-muted:#8A8A8A;--paper:#FAFAF8;--paper-warm:#F5F0EB;--white:#FFF;--sage:#7D9E78;--sage-light:#A8C4A0;--sage-dark:#5B7A56;--sand:#E8DDD3;--bloom:#C4876E;--bloom-light:#F4E2D8;--red:#B3402A;--red-light:#F9E5E1;--border:rgba(0,0,0,.06);--border-light:#F0EFEC;--shadow-md:0 4px 20px rgba(0,0,0,.06);--shadow-lg:0 12px 40px rgba(0,0,0,.08);--radius-sm:8px;--radius-md:12px;--radius-full:100px;--transition:.3s cubic-bezier(.4,0,.2,1);--font-display:'Playfair Display',Georgia,serif;--font-body:'Inter',-apple-system,sans-serif}
+    body{font-family:var(--font-body);background:var(--paper);color:var(--ink);line-height:1.6;min-height:100vh;display:flex;flex-direction:column}
+    ::selection{background:var(--sage-light);color:var(--sage-dark)}
+    :focus-visible{outline:2px solid var(--sage);outline-offset:2px;border-radius:4px}
+
+    .site-header{border-bottom:1px solid var(--border);background:var(--white)}
+    .header-inner{display:flex;align-items:center;justify-content:space-between;padding:1rem 2rem;max-width:1400px;margin:0 auto}
+    .logo{font-family:var(--font-display);font-size:1.3rem;letter-spacing:.12em;display:flex;align-items:center;gap:.4rem;text-decoration:none;color:var(--ink)}
+    .logo-mark{width:26px;height:26px;background:var(--sage);border-radius:50%;display:flex;align-items:center;justify-content:center}
+    .logo-mark svg{width:13px;height:13px}
+    .back-link{font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-muted);text-decoration:none;transition:color var(--transition)}
+    .back-link:hover{color:var(--ink)}
+
+    main{flex:1;display:flex;align-items:center;justify-content:center;padding:3rem 1.25rem}
+    .auth-card{width:100%;max-width:420px}
+    .eyebrow{font-size:.7rem;letter-spacing:.18em;text-transform:uppercase;color:var(--sage-dark);margin-bottom:.6rem;text-align:center}
+    h1{font-family:var(--font-display);font-size:1.9rem;font-weight:600;text-align:center;margin-bottom:.4rem}
+    .sub{font-size:.9rem;color:var(--ink-muted);text-align:center;margin-bottom:1.75rem}
+
+    .tabs{display:flex;background:var(--paper-warm);border-radius:var(--radius-full);padding:.3rem;margin-bottom:1.5rem}
+    .tab{flex:1;padding:.55rem 1rem;border:none;background:none;border-radius:var(--radius-full);font-size:.8rem;font-weight:500;letter-spacing:.04em;text-transform:uppercase;cursor:pointer;color:var(--ink-muted);transition:all var(--transition);font-family:var(--font-body)}
+    .tab.active{background:var(--white);color:var(--ink);box-shadow:var(--shadow-md)}
+
+    .panel{display:none}
+    .panel.active{display:block}
+    .field{margin-bottom:1rem}
+    label{display:block;font-size:.78rem;font-weight:500;margin-bottom:.35rem;color:var(--ink-light)}
+    input{width:100%;padding:.75rem 1rem;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:.9rem;font-family:var(--font-body);background:var(--white);color:var(--ink);transition:border-color var(--transition),box-shadow var(--transition)}
+    input:focus{outline:none;border-color:var(--sage);box-shadow:0 0 0 3px rgba(125,158,120,.15)}
+    input.invalid{border-color:var(--red)}
+    .hint{font-size:.7rem;color:var(--ink-muted);margin-top:.3rem}
+
+    .alert{display:none;background:var(--red-light);color:#8C2F1D;padding:.65rem .8rem;border-radius:var(--radius-sm);font-size:.8rem;margin-bottom:1rem;text-align:center}
+    .alert.show{display:block}
+    .alert.info{background:var(--sage-light);color:var(--sage-dark)}
+
+    .btn{position:relative;display:flex;align-items:center;justify-content:center;gap:.5rem;width:100%;padding:.85rem 1.5rem;border:none;border-radius:var(--radius-full);background:var(--ink);color:var(--white);font-size:.78rem;font-weight:500;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:all var(--transition);font-family:var(--font-body)}
+    .btn:hover{background:var(--sage-dark);transform:translateY(-1px)}
+    .btn:disabled{opacity:.6;cursor:not-allowed;transform:none}
+    .spinner{display:none;width:14px;height:14px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite}
+    .btn.loading .spinner{display:block}
+    @keyframes spin{to{transform:rotate(360deg)}}
+
+    .btn-ghost{display:block;width:100%;margin-top:.8rem;padding:.7rem;border:1px solid var(--border);border-radius:var(--radius-full);background:none;color:var(--ink-light);font-size:.75rem;letter-spacing:.06em;text-transform:uppercase;cursor:pointer;transition:all var(--transition);font-family:var(--font-body);text-align:center;text-decoration:none}
+    .btn-ghost:hover{border-color:var(--ink-muted);color:var(--ink)}
+
+    .fine{font-size:.7rem;color:var(--ink-muted);text-align:center;margin-top:1.1rem}
+    .fine a{color:var(--sage-dark)}
+
+    .signed-in-card{text-align:center}
+    .avatar{width:64px;height:64px;border-radius:50%;background:var(--sage);color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.6rem;font-weight:600;margin:0 auto 1rem;overflow:hidden}
+    .avatar img{width:100%;height:100%;object-fit:cover}
+    .signed-in-card h2{font-family:var(--font-display);font-size:1.4rem;margin-bottom:.25rem}
+    .signed-in-card p{font-size:.85rem;color:var(--ink-muted);margin-bottom:1.5rem}
+
+    footer{padding:1.5rem;text-align:center;font-size:.72rem;color:var(--ink-muted);border-top:1px solid var(--border)}
+    @media(max-width:480px){.header-inner{padding:.85rem 1rem}h1{font-size:1.6rem}}
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="index.html" class="logo"><span class="logo-mark"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2z"/><path d="M12 6v12M6 12h12"/></svg></span>VIVISKINCARE</a>
+      <a class="back-link" href="index.html">&larr; Back to shop</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="auth-card">
+      <!-- Signed-out: tabs -->
+      <div id="signedOutView">
+        <p class="eyebrow">Your Account</p>
+        <h1 id="pageTitle">Welcome back</h1>
+        <p class="sub" id="pageSub">Sign in to see your orders, profile and wishlist.</p>
+
+        <div class="tabs" role="tablist">
+          <button class="tab active" id="tabSignIn" role="tab" aria-selected="true" type="button">Sign In</button>
+          <button class="tab" id="tabSignUp" role="tab" aria-selected="false" type="button">Create Account</button>
+        </div>
+
+        <div class="alert" id="authAlert" role="alert" aria-live="assertive"></div>
+
+        <!-- Sign in -->
+        <form class="panel active" id="panelSignIn" novalidate>
+          <div class="field">
+            <label for="si-email">Email address</label>
+            <input type="email" id="si-email" placeholder="you@example.com" autocomplete="email">
+          </div>
+          <div class="field">
+            <label for="si-password">Password</label>
+            <input type="password" id="si-password" placeholder="Your password" autocomplete="current-password">
+          </div>
+          <button type="submit" class="btn" id="siBtn"><span class="btn-text">Sign In</span><span class="spinner" aria-hidden="true"></span></button>
+          <p class="fine">Orders and account details are kept on this device.</p>
+        </form>
+
+        <!-- Create account -->
+        <form class="panel" id="panelSignUp" novalidate>
+          <div class="field">
+            <label for="su-name">Full name</label>
+            <input type="text" id="su-name" placeholder="Ama Mensah" autocomplete="name">
+          </div>
+          <div class="field">
+            <label for="su-email">Email address</label>
+            <input type="email" id="su-email" placeholder="you@example.com" autocomplete="email">
+          </div>
+          <div class="field">
+            <label for="su-password">Password</label>
+            <input type="password" id="su-password" placeholder="At least 8 characters" autocomplete="new-password">
+            <p class="hint">Minimum 8 characters.</p>
+          </div>
+          <div class="field">
+            <label for="su-confirm">Confirm password</label>
+            <input type="password" id="su-confirm" placeholder="Re-enter your password" autocomplete="new-password">
+          </div>
+          <button type="submit" class="btn" id="suBtn"><span class="btn-text">Create Account</span><span class="spinner" aria-hidden="true"></span></button>
+        </form>
+      </div>
+
+      <!-- Signed in -->
+      <div id="signedInView" class="signed-in-card" style="display:none">
+        <div class="avatar" id="siAvatar">V</div>
+        <p class="eyebrow">You're signed in</p>
+        <h2 id="siName">Account</h2>
+        <p id="siEmail">—</p>
+        <a class="btn" href="index.html" id="continueBtn">Continue Shopping</a>
+        <button class="btn-ghost" id="signOutBtn" type="button">Sign Out</button>
+      </div>
+    </div>
+  </main>
+
+  <footer>&copy; 2026 VIVISKINCARE &middot; Skincare made in Accra, Ghana</footer>
+
+  <script>
+    (function () {
+      'use strict';
+      // Customer accounts follow the EXACT data model index.html already uses:
+      //   localStorage viviskincare_auth     → array of user records
+      //   localStorage viviskincare_session  → { userId, email, name, ... }
+      //   localStorage viviskincare_welcome  → greeting for the site chat
+      // Passwords are stored salted+hashed ("sha256:<salt>:<hash>"); legacy
+      // plaintext records still verify and are upgraded on sign-in.
+      // NOTE: sign-in / sign-up go through Supabase Auth on our server
+      // (POST /api/auth/* in app.js) when it is configured; localStorage
+      // keeps an offline mirror (same shape as before) so the site still
+      // works when Supabase is unreachable, and legacy local-only accounts
+      // still sign in (they are lifted to the cloud on first success).
+
+      var AUTH_KEY = 'viviskincare_auth';
+      var SESSION_KEY = 'viviskincare_session';
+      var WELCOME_KEY = 'viviskincare_welcome';
+
+      function loadUsers() {
+        try { return JSON.parse(localStorage.getItem(AUTH_KEY)) || []; } catch (e) { return []; }
+      }
+      function saveUsers(users) { localStorage.setItem(AUTH_KEY, JSON.stringify(users)); }
+
+      function _fnvHex(str) {
+        var h1 = 0x811c9dc5, h2 = 0x01000193 >>> 0;
+        for (var i = 0; i < str.length; i++) {
+          var c = str.charCodeAt(i);
+          h1 = ((h1 ^ c) * 16777619) >>> 0;
+          h2 = (h2 + c * (i + 7)) >>> 0;
+          h2 = (h2 ^ (h2 << 5)) >>> 0;
+        }
+        return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+      }
+
+      function randomSalt() {
+        var bytes = crypto.getRandomValues(new Uint8Array(16));
+        return Array.prototype.map.call(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      }
+
+      async function hashPassword(plain, saltHex) {
+        var salt = saltHex || randomSalt();
+        if (window.crypto && crypto.subtle && crypto.subtle.digest) {
+          var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + plain));
+          var hex = Array.prototype.map.call(new Uint8Array(buf), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+          return 'sha256:' + salt + ':' + hex;
+        }
+        return 'fnv1a:' + salt + ':' + _fnvHex(salt + ':' + plain);
+      }
+
+      async function verifyPassword(plain, stored) {
+        if (!stored || typeof stored !== 'string') return false;
+        if (stored.indexOf('sha256:') === 0) return (await hashPassword(plain, stored.split(':')[1])) === stored;
+        if (stored.indexOf('fnv1a:') === 0) return ('fnv1a:' + stored.split(':')[1] + ':' + _fnvHex(stored.split(':')[1] + ':' + plain)) === stored;
+        return stored === plain; // legacy plaintext record
+      }
+
+      function validEmail(v) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v); }
+
+      function showAlert(msg, kind) {
+        var el = document.getElementById('authAlert');
+        el.textContent = msg;
+        el.className = 'alert show' + (kind === 'info' ? ' info' : '');
+      }
+      function hideAlert() { document.getElementById('authAlert').className = 'alert'; }
+
+      function setBusy(btn, busy) {
+        btn.classList.toggle('loading', busy);
+        btn.disabled = busy;
+      }
+
+      function createSession(user, sb) {
+        var session = {
+          userId: user.userId,
+          email: user.email,
+          name: user.name,
+          phone: user.phone || '',
+          avatar: user.avatar || '',
+          joined: user.joined || new Date().toISOString()
+        };
+        // Supabase Auth tokens (present when sign-in went through the cloud) —
+        // used to revoke the session on sign-out and to change the password on
+        // the real account; never used for anything display-related.
+        if (sb && sb.accessToken) {
+          session.sb = {
+            accessToken: sb.accessToken,
+            refreshToken: sb.refreshToken || '',
+            expiresAt: sb.expiresAt || 0
+          };
+        }
+        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        return session;
+      }
+
+      // POST helper: resolves to { status, body }. status 0 = network failure,
+      // which every caller treats the same as "server auth unavailable".
+      function postJSON(url, data) {
+        return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) })
+          .then(function (r) {
+            return r.json().then(
+              function (j) { return { status: r.status, body: j }; },
+              function () { return { status: r.status, body: null }; }
+            );
+          })
+          .catch(function () { return { status: 0, body: null }; });
+      }
+
+      // Cloud sign-in/sign-up succeeded: mirror the account locally (the
+      // storefront reads profiles/avatars from here) and keep the stored hash
+      // in step with the cloud copy so offline sign-in keeps working.
+      async function finishCloudAuth(email, password, body, welcomeType) {
+        var users = loadUsers();
+        var record = null;
+        for (var i = 0; i < users.length; i++) {
+          if ((users[i].email || '').toLowerCase() === email) { record = users[i]; break; }
+        }
+        if (!record) {
+          record = {
+            userId: (body.user && body.user.id) || ('USR-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase()),
+            name: (body.user && body.user.name) || email.split('@')[0],
+            email: email,
+            phone: '',
+            avatar: '',
+            joined: new Date().toISOString()
+          };
+          users.push(record);
+        }
+        record.password = await hashPassword(password);
+        saveUsers(users);
+        createSession(record, body.session);
+        goHome(welcomeType || 'login', record.name || 'there');
+      }
+
+      function goHome(type, name) {
+        localStorage.setItem(WELCOME_KEY, JSON.stringify({ type: type, name: name, at: Date.now() }));
+        window.location.href = 'index.html';
+      }
+
+      // ── Tabs ──
+      var tabIn = document.getElementById('tabSignIn');
+      var tabUp = document.getElementById('tabSignUp');
+      function showTab(which) {
+        var signIn = which === 'in';
+        tabIn.classList.toggle('active', signIn);
+        tabUp.classList.toggle('active', !signIn);
+        tabIn.setAttribute('aria-selected', String(signIn));
+        tabUp.setAttribute('aria-selected', String(!signIn));
+        document.getElementById('panelSignIn').classList.toggle('active', signIn);
+        document.getElementById('panelSignUp').classList.toggle('active', !signIn);
+        document.getElementById('pageTitle').textContent = signIn ? 'Welcome back' : 'Join VIVISKINCARE';
+        document.getElementById('pageSub').textContent = signIn
+          ? 'Sign in to see your orders, profile and wishlist.'
+          : 'Create an account to track orders and save your details.';
+        hideAlert();
+      }
+      tabIn.addEventListener('click', function () { showTab('in'); });
+      tabUp.addEventListener('click', function () { showTab('up'); });
+
+      // ── Sign in ──
+      // Cloud first (Supabase Auth via our server), local records as the
+      // offline / legacy-account fallback — pre-cloud behaviour still works.
+      document.getElementById('panelSignIn').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        hideAlert();
+        var email = document.getElementById('si-email').value.trim().toLowerCase();
+        var pw = document.getElementById('si-password').value;
+        if (!email || !pw) { showAlert('Enter your email and password.'); return; }
+        if (!validEmail(email)) { showAlert('That email address does not look right.'); return; }
+
+        var btn = document.getElementById('siBtn');
+        setBusy(btn, true);
+        try {
+          var resp = await postJSON('/api/auth/login', { email: email, password: pw });
+
+          if (resp.status === 200 && resp.body && resp.body.ok) {
+            await finishCloudAuth(email, pw, resp.body, 'login');
+            return;
+          }
+
+          if (resp.status === 401) {
+            // The cloud rejected the credentials — the account may still be a
+            // local-only one (created offline or before cloud auth existed).
+            var users = loadUsers();
+            var record = users.find(function (u) { return (u.email || '').toLowerCase() === email; });
+            if (record) {
+              var ok = await verifyPassword(pw, record.password);
+              if (!ok) { showAlert('Incorrect password. Try again.'); return; }
+              // Upgrade legacy plaintext records to a salted hash on sign-in.
+              if (record.password && record.password.indexOf('sha256:') !== 0 && record.password.indexOf('fnv1a:') !== 0) {
+                record.password = await hashPassword(pw);
+                saveUsers(users);
+              }
+              // Best-effort: lift a local-only account into Supabase Auth so
+              // future sign-ins verify in the cloud. 409 (already there with a
+              // different password) or unreachable → sign in locally anyway —
+              // offline-first, same as this site has always behaved.
+              var mig = await postJSON('/api/auth/signup', { name: record.name || email.split('@')[0], email: email, password: pw });
+              if (mig.status === 200 && mig.body && mig.body.ok) {
+                await finishCloudAuth(email, pw, mig.body, 'login');
+                return;
+              }
+              createSession(record);
+              goHome('login', record.name || 'there');
+              return;
+            }
+            showAlert('Incorrect email or password. Try again.');
+            return;
+          }
+
+          if (resp.status === 429 || resp.status === 400) {
+            showAlert((resp.body && resp.body.error) || 'Too many attempts — please wait a moment and try again.');
+            return;
+          }
+
+          // 503 = cloud sign-in not configured / unreachable, 0 = no answer:
+          // fall through to the local records below (offline mode).
+          var users = loadUsers();
+          var record = users.find(function (u) { return (u.email || '').toLowerCase() === email; });
+          if (!record) {
+            showAlert('No account found for that email. Check it or create an account.');
+            return;
+          }
+          var ok = await verifyPassword(pw, record.password);
+          if (!ok) {
+            showAlert('Incorrect password. Try again.');
+            return;
+          }
+          // Upgrade legacy plaintext records to a salted hash on sign-in.
+          if (record.password && record.password.indexOf('sha256:') !== 0 && record.password.indexOf('fnv1a:') !== 0) {
+            record.password = await hashPassword(pw);
+            saveUsers(users);
+          }
+          createSession(record);
+          goHome('login', record.name || 'there');
+        } catch (err) {
+          showAlert('Something went wrong signing you in. Please try again.');
+        } finally {
+          setBusy(btn, false);
+        }
+      });
+
+      // ── Create account ──
+      document.getElementById('panelSignUp').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        hideAlert();
+        var name = document.getElementById('su-name').value.trim();
+        var email = document.getElementById('su-email').value.trim().toLowerCase();
+        var pw = document.getElementById('su-password').value;
+        var confirm = document.getElementById('su-confirm').value;
+
+        if (!name) { showAlert('Please enter your name.'); return; }
+        if (!validEmail(email)) { showAlert('That email address does not look right.'); return; }
+        if (pw.length < 8) { showAlert('Password must be at least 8 characters.'); return; }
+        if (pw !== confirm) { showAlert('Passwords do not match.'); return; }
+
+        var users = loadUsers();
+        if (users.some(function (u) { return (u.email || '').toLowerCase() === email; })) {
+          showAlert('An account with that email already exists. Sign in instead.');
+          return;
+        }
+
+        var btn = document.getElementById('suBtn');
+        setBusy(btn, true);
+        try {
+          // Create the account in Supabase Auth first (when configured).
+          var resp = await postJSON('/api/auth/signup', { name: name, email: email, password: pw });
+          if (resp.status === 200 && resp.body && resp.body.ok) {
+            await finishCloudAuth(email, pw, resp.body, 'signup');
+            return;
+          }
+          if (resp.status === 409) {
+            showAlert('An account with that email already exists. Sign in instead.');
+            return;
+          }
+          if (resp.status === 400 || resp.status === 429) {
+            showAlert((resp.body && resp.body.error) || 'Could not create your account. Please try again.');
+            return;
+          }
+          // 503 / no answer → cloud unavailable: create the account locally
+          // exactly as before (it is lifted to the cloud on a later sign-in).
+          var user = {
+            userId: 'USR-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+            name: name,
+            email: email,
+            password: await hashPassword(pw),
+            phone: '',
+            avatar: '',
+            joined: new Date().toISOString()
+          };
+          users.push(user);
+          saveUsers(users);
+          createSession(user);
+          goHome('signup', user.name);
+        } catch (err) {
+          showAlert('Could not create your account. Please try again.');
+        } finally {
+          setBusy(btn, false);
+        }
+      });
+
+      // ── Already signed in? ──
+      (function init() {
+        var session = null;
+        try {
+          var raw = localStorage.getItem(SESSION_KEY);
+          if (raw) session = JSON.parse(raw);
+        } catch (e) { session = null; }
+
+        if (session && session.userId) {
+          document.getElementById('signedOutView').style.display = 'none';
+          document.getElementById('signedInView').style.display = 'block';
+          document.getElementById('siName').textContent = session.name || 'Your account';
+          document.getElementById('siEmail').textContent = session.email || '';
+          var record = loadUsers().find(function (u) { return u.userId === session.userId; });
+          var avatarSrc = (record && record.avatar) || session.avatar || '';
+          var avatarEl = document.getElementById('siAvatar');
+          if (avatarSrc) avatarEl.innerHTML = '<img src="' + avatarSrc + '" alt="">';
+          else avatarEl.textContent = (session.name || 'V').charAt(0).toUpperCase();
+        }
+        // ?tab=signup opens the create-account tab directly
+        if (new URLSearchParams(location.search).get('tab') === 'signup') showTab('up');
+      })();
+
+      document.getElementById('signOutBtn').addEventListener('click', function () {
+        var s = null;
+        try { s = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { s = null; }
+        if (s && s.sb && (s.sb.accessToken || s.sb.refreshToken)) {
+          // Revoke the cloud session too. sendBeacon survives the reload below
+          // (a plain fetch would be cancelled by navigation); the server
+          // answers 200 regardless, so sign-out can never fail on the network.
+          try {
+            var blob = new Blob([JSON.stringify({ accessToken: s.sb.accessToken, refreshToken: s.sb.refreshToken })], { type: 'application/json' });
+            navigator.sendBeacon('/api/auth/logout', blob);
+          } catch (err) { /* ignore — local sign-out proceeds either way */ }
+        }
+        localStorage.removeItem(SESSION_KEY);
+        window.location.reload();
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VIVISKINCARE — Admin Login</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%2310B981'/%3E%3Cpath d='M11 9l5 14 5-14' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="robots" content="noindex, nofollow">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <style>
+    *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+    :root{--ink:#111827;--ink-light:#4B5563;--ink-muted:#9CA3AF;--paper:#F9FAFB;--white:#FFF;--sage:#10B981;--sage-light:#D1FAE5;--sage-dark:#059669;--red:#EF4444;--red-light:#FEE2E2;--border:#E5E7EB;--border-light:#F3F4F6;--radius:12px;--radius-sm:8px;--transition:.2s ease}
+    body{font-family:'Inter',-apple-system,sans-serif;background:var(--paper);color:var(--ink);line-height:1.5;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.5rem;background:linear-gradient(135deg,#fdf2f4 0%,#fce4ec 50%,#f8bbd0 100%)}
+    ::selection{background:var(--sage-light);color:var(--sage-dark)}
+    :focus-visible{outline:2px solid var(--sage);outline-offset:2px;border-radius:2px}
+    .login-wrap{width:100%;max-width:400px}
+    .login-brand{text-align:center;margin-bottom:2rem}
+    .login-logo{width:56px;height:56px;background:linear-gradient(135deg,var(--sage),var(--sage-dark));border-radius:14px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:1.3rem;margin:0 auto 1rem;box-shadow:0 8px 24px rgba(16,185,129,.25)}
+    h1{font-size:1.4rem;font-weight:700;margin-bottom:.25rem}
+    .sub{color:var(--ink-muted);font-size:.85rem}
+    .card{background:var(--white);border:1px solid rgba(0,0,0,.06);border-radius:var(--radius);padding:2rem;box-shadow:0 8px 32px rgba(0,0,0,.08)}
+    .pin-label{display:block;font-size:.8rem;font-weight:500;margin-bottom:.4rem;color:var(--ink-light)}
+    .pin-group{display:flex;gap:.5rem;justify-content:space-between;margin-bottom:1rem}
+    .pin-box{width:100%;aspect-ratio:1/1.15;max-width:48px;text-align:center;font-size:1.35rem;font-weight:600;font-family:'Inter',monospace;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--paper);color:var(--ink);transition:border-color var(--transition),box-shadow var(--transition);outline:none;min-width:0}
+    .pin-box:focus{border-color:var(--sage);box-shadow:0 0 0 3px rgba(16,185,129,.15);background:var(--white)}
+    .pin-box.filled{border-color:var(--sage)}
+    .pin-group.shake{animation:shake .35s}
+    @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+    .alert{display:none;background:var(--red-light);color:#991B1B;padding:.6rem;border-radius:8px;font-size:.8rem;margin-bottom:1rem;text-align:center}
+    .alert.show{display:block}
+    .alert.warn{background:#FEF3C7;color:#92400E}
+    .btn{position:relative;display:flex;align-items:center;justify-content:center;gap:.5rem;width:100%;padding:.7rem 1rem;border-radius:var(--radius-sm);font-size:.85rem;font-weight:600;cursor:pointer;border:none;transition:all var(--transition);font-family:inherit;background:var(--ink);color:#fff}
+    .btn:hover{background:#374151}
+    .btn:disabled{opacity:.6;cursor:not-allowed}
+    .spinner{display:none;width:15px;height:15px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite}
+    .btn.loading .spinner{display:block}
+    .btn.loading .btn-text{opacity:.7}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .hint{font-size:.7rem;color:var(--ink-muted);text-align:center;margin-top:.9rem}
+    .back{display:block;text-align:center;margin-top:1.5rem;font-size:.8rem;color:var(--ink-muted);text-decoration:none}
+    .back:hover{color:var(--ink)}
+    .foot{font-size:.7rem;color:var(--ink-muted);text-align:center;margin-top:1rem}
+    @media(max-width:400px){.pin-group{gap:.35rem}.pin-box{font-size:1.15rem}}
+  </style>
+</head>
+<body>
+  <div class="login-wrap">
+    <div class="login-brand">
+      <div class="login-logo">V</div>
+      <h1>Admin Access</h1>
+      <p class="sub">Enter your 6-digit PIN to manage your store</p>
+    </div>
+
+    <div class="card">
+      <form id="pinForm" novalidate>
+        <label class="pin-label" for="pin1">Admin PIN</label>
+        <div class="pin-group" id="pinGroup" role="group" aria-label="6-digit admin PIN">
+          <input class="pin-box" id="pin1" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1" disabled>
+          <input class="pin-box" id="pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2" disabled>
+          <input class="pin-box" id="pin3" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3" disabled>
+          <input class="pin-box" id="pin4" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4" disabled>
+          <input class="pin-box" id="pin5" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5" disabled>
+          <input class="pin-box" id="pin6" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6" disabled>
+        </div>
+
+        <div class="alert" id="loginAlert" role="alert" aria-live="assertive"></div>
+
+        <button type="submit" class="btn" id="submitBtn">
+          <span class="btn-text">Sign In</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+        <p class="hint">Protected area · your session expires after 8 hours</p>
+      </form>
+    </div>
+
+    <a class="back" href="index.html">&larr; Back to website</a>
+    <p class="foot">VIVISKINCARE Admin</p>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      // The PIN is sent ONLY to our own server over POST /api/admin/login.
+      // It is verified server-side; the browser never sees the stored hash.
+
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('.pin-box'));
+      var form = document.getElementById('pinForm');
+      var btn = document.getElementById('submitBtn');
+      var alertEl = document.getElementById('loginAlert');
+      var group = document.getElementById('pinGroup');
+      var busy = false;
+      var lockTimer = null;
+
+      function showAlert(message, kind) {
+        alertEl.textContent = message;
+        alertEl.className = 'alert show' + (kind === 'warn' ? ' warn' : '');
+      }
+      function hideAlert() { alertEl.className = 'alert'; alertEl.textContent = ''; }
+
+      function pinValue() { return boxes.map(function (b) { return b.value; }).join(''); }
+      function allFilled() { return boxes.every(function (b) { return /^\d$/.test(b.value); }); }
+
+      function clearPin() {
+        boxes.forEach(function (b) { b.value = ''; b.classList.remove('filled'); });
+      }
+
+      function setBusy(state) {
+        busy = state;
+        btn.classList.toggle('loading', state);
+        btn.disabled = state;
+        boxes.forEach(function (b) { b.disabled = state; });
+        if (!state) boxes[0].focus();
+      }
+
+      function startLockout(seconds) {
+        if (lockTimer) clearInterval(lockTimer);
+        var left = seconds;
+        boxes.forEach(function (b) { b.disabled = true; });
+        btn.disabled = true;
+        function tick() {
+          if (left <= 0) {
+            if (lockTimer) clearInterval(lockTimer);
+            lockTimer = null;
+            hideAlert();
+            boxes.forEach(function (b) { b.disabled = false; });
+            btn.disabled = false;
+            boxes[0].focus();
+            return;
+          }
+          showAlert('Too many failed attempts. Try again in ' + Math.floor(left / 60) + 'm ' + (left % 60) + 's', 'warn');
+          left -= 1;
+        }
+        tick();
+        lockTimer = setInterval(tick, 1000);
+      }
+
+      // ── PIN box behaviour: auto-advance, backspace, arrows, paste ──
+      boxes.forEach(function (box, i) {
+        box.addEventListener('input', function () {
+          hideAlert();
+          box.value = box.value.replace(/\D/g, '').slice(-1);
+          box.classList.toggle('filled', !!box.value);
+          if (box.value && i < boxes.length - 1) boxes[i + 1].focus();
+          if (allFilled()) submitPin();
+        });
+        box.addEventListener('keydown', function (e) {
+          if (e.key === 'Backspace' && !box.value && i > 0) {
+            e.preventDefault();
+            boxes[i - 1].value = '';
+            boxes[i - 1].classList.remove('filled');
+            boxes[i - 1].focus();
+          } else if (e.key === 'ArrowLeft' && i > 0) {
+            e.preventDefault(); boxes[i - 1].focus();
+          } else if (e.key === 'ArrowRight' && i < boxes.length - 1) {
+            e.preventDefault(); boxes[i + 1].focus();
+          } else if (e.key === 'Enter') {
+            e.preventDefault(); submitPin();
+          }
+        });
+        box.addEventListener('paste', function (e) {
+          e.preventDefault();
+          var text = (e.clipboardData || window.clipboardData).getData('text') || '';
+          var digits = text.replace(/\D/g, '').slice(0, boxes.length - i).split('');
+          if (!digits.length) return;
+          hideAlert();
+          digits.forEach(function (d, k) {
+            boxes[i + k].value = d;
+            boxes[i + k].classList.add('filled');
+          });
+          var next = Math.min(i + digits.length, boxes.length - 1);
+          boxes[next].focus();
+          if (allFilled()) submitPin();
+        });
+      });
+
+      function submitPin() {
+        if (busy) return;
+        if (!allFilled()) {
+          group.classList.remove('shake');
+          void group.offsetWidth;
+          group.classList.add('shake');
+          showAlert('Enter all 6 digits.');
+          return;
+        }
+        var pin = pinValue(); // captured, POSTed, then discarded — never logged
+        setBusy(true);
+        hideAlert();
+
+        fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ pin: pin })
+        }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (res.ok && data.ok) {
+              window.location.replace('/admin.html');
+              return;
+            }
+            setBusy(false);
+            clearPin();
+            if (res.status === 429) {
+              startLockout(data.retryAfter || 60);
+              showAlert(data.error || 'Too many failed attempts.');
+            } else if (res.status === 503) {
+              showAlert(data.error || 'Admin PIN not configured yet.', 'warn');
+              boxes[0].focus();
+            } else if (res.status === 401 && typeof data.attemptsLeft === 'number') {
+              showAlert((data.error || 'Incorrect PIN.') + ' ' + data.attemptsLeft + ' attempt' + (data.attemptsLeft === 1 ? '' : 's') + ' left.');
+              boxes[0].focus();
+            } else {
+              showAlert(data.error || 'Sign-in failed. Try again.');
+              boxes[0].focus();
+            }
+          });
+        }).catch(function () {
+          setBusy(false);
+          clearPin();
+          showAlert('Could not reach the server. Check that it is running, then try again.');
+          boxes[0].focus();
+        });
+      }
+
+      form.addEventListener('submit', function (e) { e.preventDefault(); submitPin(); });
+
+      // ── Page init ──
+      (function init() {
+        var params = new URLSearchParams(window.location.search);
+        if (params.get('expired') === '1') showAlert('Your session expired. Please sign in again.', 'warn');
+        else if (params.get('loggedout') === '1') showAlert('You have been signed out.', 'warn');
+
+        boxes.forEach(function (b) { b.disabled = false; });
+
+        // Already authenticated? Straight to the dashboard.
+        fetch('/api/admin/session', { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (res) {
+            if (res.ok) window.location.replace('/admin.html');
+            else boxes[0].focus();
+          })
+          .catch(function () { boxes[0].focus(); });
+      })();
+    })();
+  </script>
+</body>
+</html>

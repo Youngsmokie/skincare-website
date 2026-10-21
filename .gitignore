@@ -1,0 +1,8 @@
+node_modules/
+data/
+
+# Secrets — never commit these
+.env
+.env.local
+supabase-config.json
+paystack-config.json
