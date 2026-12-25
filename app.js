@@ -30,7 +30,7 @@ const { createRestTransport } = require('./supabase-rest');
 const { createPostgresTransport } = require('./supabase-postgres');
 const { loadConfig: loadSupabaseConfig, connectionProfiles } = require('./supabase-config');
 const {
-  emptyDB, hydrateDB, sharedKeys, keyOf, MERGE_BY, mergeCollections,
+  emptyDB, hydrateDB, sharedKeys, sharedView, keyOf, MERGE_BY, mergeCollections,
   applyDeletions, enforceTombstones, mergeInto, unionStores,
   recordCounts, describeCounts
 } = require('./store-merge');
@@ -223,7 +223,16 @@ function adoptStore(merged) {
     if (merged[k] !== undefined) STORE[k] = merged[k];
   });
   if (merged.deletions) STORE.deletions = merged.deletions;
-  if (merged.notified) STORE.notified = merged.notified;
+  // The "notified" map is merged IN PLACE, never replaced. A send that is
+  // still in flight holds a reference to this object, and swapping it out
+  // would drop the marker it writes — which would make the same e-mail go
+  // out twice.
+  if (merged.notified) {
+    const live = notifiedState();
+    Object.keys(merged.notified).forEach((k) => {
+      if (!live[k]) live[k] = merged.notified[k];
+    });
+  }
 }
 
 // Save the store.
@@ -637,7 +646,10 @@ function dispatchEmails() {
     if (!rec.confirmation) {
       // First time this order is visible to the server — confirm it.
       queueEmail('confirmation ' + order.id, () => emailer.sendOrderConfirmation(order), () => {
-        notified[order.id] = Object.assign({}, notified[order.id], {
+        // Read the live map again: it may have been merged into since this
+        // send started.
+        const live = notifiedState();
+        live[order.id] = Object.assign({}, live[order.id], {
           confirmation: new Date().toISOString(),
           status: status
         });
@@ -648,7 +660,8 @@ function dispatchEmails() {
     // A status change only earns an e-mail when the status actually moved.
     if (rec.status && rec.status !== status) {
       queueEmail('status ' + order.id, () => emailer.sendOrderStatusUpdate(order), () => {
-        notified[order.id] = Object.assign({}, notified[order.id], { status: status });
+        const live = notifiedState();
+        live[order.id] = Object.assign({}, live[order.id], { status: status });
       });
     }
   });
@@ -658,7 +671,7 @@ function dispatchEmails() {
     const key = String(sub.email).toLowerCase();
     if (notified['sub:' + key]) return;
     queueEmail('welcome ' + key, () => emailer.sendNewsletterWelcome(key), () => {
-      notified['sub:' + key] = new Date().toISOString();
+      notifiedState()['sub:' + key] = new Date().toISOString();
     });
   });
 }
@@ -994,6 +1007,62 @@ app.post('/api/paystack-config', requireAdmin, (req, res) => {
     return;
   }
   res.json({ saved: true, config: publicConfig() });
+});
+
+// ── Supabase configuration (admin) ─────────────────────────────────────
+// Project URL + publishable key are safe to send to the browser (they are
+// already embedded in the client-side Supabase client). The service-role
+// key is server-only and never leaves this file.
+function publicSupabaseConfig() {
+  return {
+    projectUrl: SUPABASE_CONFIG.projectUrl || '',
+    publishableKey: SUPABASE_CONFIG.publishableKey || '',
+    storageBucket: SUPABASE_CONFIG.storageBucket || ''
+  };
+}
+
+app.get('/api/supabase-key', (req, res) => {
+  res.json(publicSupabaseConfig());
+});
+
+app.get('/api/supabase-status', requireAdmin, (req, res) => {
+  const transport = store.healthy && store.transport ? store.transport.name : null;
+  res.json({
+    configured: !!SUPABASE_CONFIG.projectUrl,
+    hasPublishableKey: !!SUPABASE_CONFIG.publishableKey,
+    hasServiceKey: !!SUPABASE_CONFIG.serviceKey,
+    hasStorageBucket: !!SUPABASE_CONFIG.storageBucket,
+    hasDatabaseUrl: !!SUPABASE_CONFIG.databaseUrl,
+    transport,
+    healthy: !!store.healthy,
+    degraded: !!store.degraded,
+    projectUrl: SUPABASE_CONFIG.projectUrl || ''
+  });
+});
+
+app.post('/api/supabase-config', requireAdmin, async (req, res) => {
+  if (!sameOriginRequest(req)) { res.status(403).json({ error: 'Request blocked (origin mismatch).' }); return; }
+  const input = req.body || {};
+  const cfg = { projectUrl: '', publishableKey: '', serviceKey: '', storageBucket: '', databaseUrl: '' };
+  try {
+    if (fs.existsSync(SUPABASE_CONFIG_FILE)) {
+      Object.assign(cfg, JSON.parse(fs.readFileSync(SUPABASE_CONFIG_FILE, 'utf8')));
+    }
+  } catch (e) { console.error('Could not read supabase-config.json:', e.message); }
+  if (typeof input.projectUrl === 'string') cfg.projectUrl = input.projectUrl.trim();
+  if (typeof input.publishableKey === 'string') cfg.publishableKey = input.publishableKey.trim();
+  if (typeof input.serviceKey === 'string') cfg.serviceKey = input.serviceKey.trim();
+  if (typeof input.storageBucket === 'string') cfg.storageBucket = input.storageBucket.trim();
+  if (typeof input.databaseUrl === 'string') cfg.databaseUrl = input.databaseUrl.trim();
+  try {
+    fs.writeFileSync(SUPABASE_CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+  } catch (e) {
+    res.status(500).json({ saved: false, error: e.message });
+    return;
+  }
+  // Re-load so the running server picks up the new credentials without a restart.
+  Object.assign(SUPABASE_CONFIG, cfg);
+  res.json({ saved: true, config: publicSupabaseConfig() });
 });
 
 // ── Transactional email (admin) ────────────────────────────────────────
@@ -1604,7 +1673,13 @@ async function boot() {
   });
 }
 
-boot().catch((err) => {
-  console.error('Boot failed:', err);
-  process.exit(1);
-});
+// Boot — only start the long-running server locally, not on Vercel
+// (Vercel routes requests to api/index.js which exports the Express app).
+if (process.env.VERCEL !== '1') {
+  boot().catch((err) => {
+    console.error('Boot failed:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = app;

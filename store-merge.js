@@ -62,6 +62,17 @@ function sharedKeys() {
   return ['version', 'products', 'orders', 'subscribers', 'reviews', 'content', 'media', 'campaigns', 'messages', 'coupons', 'notifyRequests', 'projects', 'blogPosts', 'abandonedCarts', 'paymentSettings', 'currencySettings', 'loyalty', 'nextOrderNumber', 'settings'];
 }
 
+// Return a client-safe view of the store: only the shared collections, with
+// server-only fields (notified, supabase config, etc.) stripped out. Used by
+// GET /api/state so browsers never receive sensitive server state.
+function sharedView(store) {
+  const view = {};
+  sharedKeys().forEach(k => {
+    if (store[k] !== undefined) view[k] = store[k];
+  });
+  return view;
+}
+
 // Merge two collections by a stable key helper.
 function keyOf(item, keys) {
   // Composite key: join every configured field that is present. (The old
@@ -117,12 +128,22 @@ function applyDeletions(target, deletions) {
   if (!deletions || typeof deletions !== 'object') return;
   target.deletions = target.deletions || {};
   Object.keys(deletions).forEach((coll) => {
-    const ids = deletions[coll];
-    if (!Array.isArray(ids)) return;
-    ids.slice(0, 5000).forEach((id) => {
-      if (id === undefined || id === null || id === '') return;
-      target.deletions[coll + ':' + String(id)] = new Date().toISOString();
-    });
+    const value = deletions[coll];
+    // Two shapes reach this function and BOTH must be honoured:
+    //   • the client's form — {"products": ["p3"]}
+    //   • the stored form — {"products:p3": "2026-10-19T…"}
+    // Treating one as the other silently drops every tombstone, which
+    // would let a stale browser resurrect a deleted record.
+    if (Array.isArray(value)) {
+      value.slice(0, 5000).forEach((id) => {
+        if (id === undefined || id === null || id === '') return;
+        target.deletions[coll + ':' + String(id)] = new Date().toISOString();
+      });
+      return;
+    }
+    if (typeof value === 'string' && coll.indexOf(':') !== -1) {
+      target.deletions[coll] = value;
+    }
   });
   enforceTombstones(target);
 }
@@ -224,14 +245,13 @@ function unionStores(a, b) {
   mergeInto(result, loser);
   mergeInto(result, winner);
 
-  // Tombstones from both sides.
+  // Tombstones from both sides. applyDeletions() understands both the
+  // client's shape ({"products": ["p3"]}) and the stored shape
+  // ("products:p3" -> timestamp), so it can be handed either directly.
   const del = {};
   [first, second].forEach((doc) => {
     if (doc && doc.deletions && typeof doc.deletions === 'object') {
-      Object.keys(doc.deletions).forEach((coll) => {
-        const ids = Array.isArray(doc.deletions[coll]) ? doc.deletions[coll] : [];
-        del[coll] = (del[coll] || []).concat(ids);
-      });
+      Object.keys(doc.deletions).forEach((k) => { del[k] = doc.deletions[k]; });
     }
   });
   if (Object.keys(del).length) applyDeletions(result, del);
@@ -269,6 +289,7 @@ module.exports = {
   emptyDB,
   hydrateDB,
   sharedKeys,
+  sharedView,
   keyOf,
   MERGE_BY,
   mergeCollections,

@@ -81,6 +81,7 @@ function loadConfig() {
     publishableKey: '',
     serviceKey: '',
     storageBucket: '',
+    databaseUrl: '',
     db: null,
     pooler: null,
     dbPasswordPlaceholder: false,
@@ -91,6 +92,16 @@ function loadConfig() {
   if (parsed.publishableKey) base.publishableKey = parsed.publishableKey;
   if (parsed.serviceKey) base.serviceKey = parsed.serviceKey;
   if (parsed.storageBucket) base.storageBucket = parsed.storageBucket;
+
+  // A single connection string (DATABASE_URL / DATABASE_POOLER_URL) pasted
+  // from the Supabase Dashboard → Database → Connection string. Parsed into
+  // the `db` profile so the same code path is used whether it came from the
+  // config file or an env var.
+  if (parsed.databaseUrl) {
+    const parsedUrl = parseConnectionUrl(parsed.databaseUrl, 'postgres');
+    if (parsedUrl) base.db = parsedUrl;
+    else console.error('Could not parse databaseUrl from supabase-config.json.');
+  }
 
   if (parsed.db && parsed.db.host) {
     if (isPlaceholderSecret(parsed.db.password)) base.dbPasswordPlaceholder = true;

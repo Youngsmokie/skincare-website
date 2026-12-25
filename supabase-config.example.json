@@ -30,5 +30,9 @@
 
   "//storageBucket": "Optional. The Supabase Storage bucket for product images. Defaults to 'vivimedia'.",
 
-  "storageBucket": ""
+  "storageBucket": "",
+
+  "//databaseUrl": "Optional. A single Supabase connection string (DATABASE_URL). Paste the Session Pooler connection string from Supabase Dashboard → Project Settings → Database → Connection string. Server-side only — never exposed to the browser.",
+
+  "databaseUrl": ""
 }

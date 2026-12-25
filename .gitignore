@@ -6,3 +6,5 @@ data/
 .env.local
 supabase-config.json
 paystack-config.json
+
+.vercel
